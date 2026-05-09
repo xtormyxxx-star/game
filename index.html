@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Pixel Star Shooter</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #0d1722;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Courier New', Courier, monospace;
+            color: #FAF8F5;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            max-width: 600px; /* PC에서도 모바일 비율 유지 */
+            box-shadow: 0 0 50px rgba(0,0,0,0.8);
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            background-color: #1A2D42;
+            image-rendering: pixelated; /* 픽셀 아트 선명도 유지 */
+            touch-action: none; /* 터치 스크롤 방지 */
+        }
+
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            font-size: 24px;
+            font-weight: bold;
+            pointer-events: none;
+            text-shadow: 2px 2px 0 #000;
+        }
+
+        #msg-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(26, 45, 66, 0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+            text-align: center;
+        }
+
+        #msg-screen h1 {
+            font-size: 40px;
+            margin: 0 0 10px 0;
+            color: #F4C3D8;
+            text-shadow: 3px 3px 0 #000;
+            text-transform: uppercase;
+        }
+
+        #msg-screen p {
+            font-size: 18px;
+            margin-bottom: 30px;
+        }
+
+        .btn {
+            background-color: #F4C3D8;
+            color: #1A2D42;
+            border: none;
+            padding: 15px 40px;
+            font-size: 20px;
+            font-family: inherit;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 4px 4px 0 #000;
+            transition: transform 0.1s;
+        }
+
+        .btn:active {
+            transform: translate(4px, 4px);
+            box-shadow: 0 0 0 #000;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+    <div id="ui">SCORE : <span id="score">0</span></div>
+    
+    <div id="msg-screen">
+        <h1 id="msg-title">PIXEL SHOOTER</h1>
+        <p id="msg-desc">Drag to Move & Auto-Fire</p>
+        <button class="btn" onclick="startGame()">START ACTION</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const msgScreen = document.getElementById('msg-screen');
+    const msgTitle = document.getElementById('msg-title');
+    const msgDesc = document.getElementById('msg-desc');
+
+    // 내부 캔버스 해상도 고정 (레트로 느낌을 위해 낮게 설정)
+    const GAME_WIDTH = 400;
+    const GAME_HEIGHT = 600;
+    canvas.width = GAME_WIDTH;
+    canvas.height = GAME_HEIGHT;
+
+    let gameState = 'READY'; // READY, PLAYING, GAMEOVER
+    let score = 0;
+    let frameCount = 0;
+    let screenShake = 0;
+
+    // 게임 오브젝트들
+    let player;
+    let bullets = [];
+    let enemies = [];
+    let particles = [];
+    let stars = [];
+
+    // 스프라이트 맵 (1: 색칠, 0: 투명)
+    const sprites = {
+        player: [
+            [0,0,1,0,0],
+            [0,1,1,1,0],
+            [1,1,1,1,1],
+            [1,0,1,0,1],
+            [1,0,0,0,1]
+        ],
+        enemy: [
+            [1,0,1,0,1],
+            [0,1,1,1,0],
+            [1,1,1,1,1],
+            [0,1,0,1,0],
+            [1,0,0,0,1]
+        ]
+    };
+
+    function drawPixelArt(ctx, sprite, x, y, size, color) {
+        ctx.fillStyle = color;
+        for (let r = 0; r < sprite.length; r++) {
+            for (let c = 0; c < sprite[r].length; c++) {
+                if (sprite[r][c] === 1) {
+                    ctx.fillRect(x + c * size, y + r * size, size, size);
+                }
+            }
+        }
+    }
+
+    class Player {
+        constructor() {
+            this.pixelSize = 8;
+            this.width = 5 * this.pixelSize;
+            this.height = 5 * this.pixelSize;
+            this.x = GAME_WIDTH / 2 - this.width / 2;
+            this.y = GAME_HEIGHT - this.height - 30;
+            this.color = '#FAF8F5'; // Ivory
+            this.targetX = this.x;
+            this.targetY = this.y;
+        }
+        draw() {
+            drawPixelArt(ctx, sprites.player, this.x, this.y, this.pixelSize, this.color);
+            // 엔진 불꽃 파티클
+            if (frameCount % 2 === 0) {
+                particles.push(new Particle(this.x + this.width/2, this.y + this.height, '#F7E7CE', 2, 0, 3));
+            }
+        }
+        update() {
+            // 부드러운 위치 보간 (Lerp)
+            this.x += (this.targetX - this.x - this.width/2) * 0.2;
+            this.y += (this.targetY - this.y - this.height/2) * 0.2;
+
+            // 화면 밖 이탈 방지
+            this.x = Math.max(0, Math.min(GAME_WIDTH - this.width, this.x));
+            this.y = Math.max(0, Math.min(GAME_HEIGHT - this.height, this.y));
+
+            // 자동 사격
+            if (frameCount % 8 === 0) {
+                bullets.push(new Bullet(this.x + this.width / 2 - 4, this.y));
+            }
+        }
+    }
+
+    class Bullet {
+        constructor(x, y) {
+            this.x = x;
+            this.y = y;
+            this.width = 8;
+            this.height = 16;
+            this.speed = 12;
+            this.color = '#F7E7CE'; // Champagne
+            this.markedForDeletion = false;
+        }
+        draw() {
+            ctx.fillStyle = this.color;
+            ctx.fillRect(this.x, this.y, this.width, this.height);
+        }
+        update() {
+            this.y -= this.speed;
+            if (this.y < -this.height) this.markedForDeletion = true;
+        }
+    }
+
+    class Enemy {
+        constructor() {
+            this.pixelSize = Math.random() > 0.8 ? 10 : 7; // 가끔 큰 적 등장
+            this.width = 5 * this.pixelSize;
+            this.height = 5 * this.pixelSize;
+            this.x = Math.random() * (GAME_WIDTH - this.width);
+            this.y = -this.height;
+            this.speed = 2 + (score * 0.02) + Math.random() * 2; // 갈수록 빨라짐
+            this.color = '#F4C3D8'; // Indie Pink
+            this.hp = this.pixelSize === 10 ? 3 : 1;
+            this.markedForDeletion = false;
+        }
+        draw() {
+            drawPixelArt(ctx, sprites.enemy, this.x, this.y, this.pixelSize, this.color);
+        }
+        update() {
+            this.y += this.speed;
+            if (this.y > GAME_HEIGHT) this.markedForDeletion = true;
+        }
+    }
+
+    class Particle {
+        constructor(x, y, color, size, vx, vy) {
+            this.x = x;
+            this.y = y;
+            this.color = color;
+            this.size = size;
+            this.vx = vx;
+            this.vy = vy;
+            this.life = 1.0;
+            this.decay = 0.05 + Math.random() * 0.05;
+        }
+        draw() {
+            ctx.globalAlpha = this.life;
+            ctx.fillStyle = this.color;
+            ctx.fillRect(this.x, this.y, this.size, this.size);
+            ctx.globalAlpha = 1.0;
+        }
+        update() {
+            this.x += this.vx;
+            this.y += this.vy;
+            this.life -= this.decay;
+        }
+    }
+
+    // 우주 배경의 별
+    function createStars() {
+        for(let i=0; i<50; i++) {
+            stars.push({
+                x: Math.random() * GAME_WIDTH,
+                y: Math.random() * GAME_HEIGHT,
+                size: Math.random() * 3 + 1,
+                speed: Math.random() * 3 + 1
+            });
+        }
+    }
+
+    function drawStars() {
+        ctx.fillStyle = '#FAF8F5';
+        stars.forEach(star => {
+            ctx.globalAlpha = star.size / 4;
+            ctx.fillRect(star.x, star.y, star.size, star.size);
+            star.y += star.speed;
+            if(star.y > GAME_HEIGHT) {
+                star.y = 0;
+                star.x = Math.random() * GAME_WIDTH;
+            }
+        });
+        ctx.globalAlpha = 1.0;
+    }
+
+    function createExplosion(x, y, color, count) {
+        for(let i=0; i<count; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = Math.random() * 5 + 2;
+            particles.push(new Particle(
+                x, y, 
+                color, 
+                Math.random() * 6 + 4, 
+                Math.cos(angle) * speed, 
+                Math.sin(angle) * speed
+            ));
+        }
+        screenShake = 5; // 폭발 시 화면 흔들림
+    }
+
+    function checkCollision(rect1, rect2) {
+        return (rect1.x < rect2.x + rect2.width &&
+                rect1.x + rect1.width > rect2.x &&
+                rect1.y < rect2.y + rect2.height &&
+                rect1.y + rect1.height > rect2.y);
+    }
+
+    function startGame() {
+        gameState = 'PLAYING';
+        msgScreen.style.display = 'none';
+        score = 0;
+        scoreEl.innerText = score;
+        frameCount = 0;
+        bullets = [];
+        enemies = [];
+        particles = [];
+        stars = [];
+        player = new Player();
+        createStars();
+    }
+
+    function gameOver() {
+        gameState = 'GAMEOVER';
+        createExplosion(player.x + player.width/2, player.y + player.height/2, '#FAF8F5', 50);
+        screenShake = 20;
+        
+        setTimeout(() => {
+            msgTitle.innerText = "SYSTEM DOWN";
+            msgTitle.style.color = "#FAF8F5";
+            msgDesc.innerText = `FINAL SCORE : ${score}`;
+            msgScreen.style.display = 'flex';
+        }, 1000);
+    }
+
+    function update() {
+        if (gameState !== 'PLAYING') return;
+
+        frameCount++;
+        player.update();
+
+        // 적 스폰 (시간이 지날수록 자주 등장)
+        let spawnRate = Math.max(10, 40 - Math.floor(score / 50));
+        if (frameCount % spawnRate === 0) {
+            enemies.push(new Enemy());
+        }
+
+        bullets.forEach(bullet => bullet.update());
+        enemies.forEach(enemy => enemy.update());
+        particles.forEach(p => p.update());
+
+        // 충돌 체크 (총알 vs 적)
+        bullets.forEach(bullet => {
+            enemies.forEach(enemy => {
+                if (!bullet.markedForDeletion && !enemy.markedForDeletion && checkCollision(bullet, enemy)) {
+                    bullet.markedForDeletion = true;
+                    enemy.hp--;
+                    
+                    // 타격 이펙트 (작은 파티클)
+                    createExplosion(bullet.x, bullet.y, '#F7E7CE', 3);
+
+                    if (enemy.hp <= 0) {
+                        enemy.markedForDeletion = true;
+                        score += 10;
+                        scoreEl.innerText = score;
+                        // 파괴 이펙트 (큰 파티클)
+                        createExplosion(enemy.x + enemy.width/2, enemy.y + enemy.height/2, enemy.color, 15);
+                    }
+                }
+            });
+        });
+
+        // 충돌 체크 (플레이어 vs 적)
+        enemies.forEach(enemy => {
+            // 플레이어 히트박스를 살짝 작게 설정하여 억울한 죽음 방지
+            const hitbox = {
+                x: player.x + 10, y: player.y + 10,
+                width: player.width - 20, height: player.height - 20
+            };
+            if (!enemy.markedForDeletion && checkCollision(hitbox, enemy)) {
+                gameOver();
+            }
+        });
+
+        // 삭제 처리
+        bullets = bullets.filter(b => !b.markedForDeletion);
+        enemies = enemies.filter(e => !e.markedForDeletion);
+        particles = particles.filter(p => p.life > 0);
+    }
+
+    function draw() {
+        // 화면 흔들림(Screen Shake) 효과
+        ctx.save();
+        if (screenShake > 0) {
+            const dx = (Math.random() - 0.5) * screenShake;
+            const dy = (Math.random() - 0.5) * screenShake;
+            ctx.translate(dx, dy);
+            screenShake *= 0.9;
+            if (screenShake < 0.5) screenShake = 0;
+        }
+
+        // 배경
+        ctx.fillStyle = '#1A2D42';
+        ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+        drawStars();
+
+        if (gameState === 'PLAYING' || gameState === 'GAMEOVER') {
+            particles.forEach(p => p.draw());
+            bullets.forEach(b => b.draw());
+            enemies.forEach(e => e.draw());
+            if (gameState === 'PLAYING') player.draw();
+        }
+
+        ctx.restore(); // 화면 흔들림 복구
+
+        requestAnimationFrame(() => {
+            update();
+            draw();
+        });
+    }
+
+    // 입력 처리 (마우스 및 터치)
+    function handleMove(e) {
+        if (gameState !== 'PLAYING') return;
+        e.preventDefault();
+        
+        const rect = canvas.getBoundingClientRect();
+        // 실제 화면 크기와 내부 캔버스 해상도 비율 계산
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+
+        let clientX = e.clientX;
+        let clientY = e.clientY;
+
+        if (e.touches && e.touches.length > 0) {
+            clientX = e.touches[0].clientX;
+            clientY = e.touches[0].clientY;
+        }
+
+        player.targetX = (clientX - rect.left) * scaleX;
+        player.targetY = (clientY - rect.top) * scaleY;
+    }
+
+    canvas.addEventListener('pointermove', handleMove);
+    canvas.addEventListener('touchmove', handleMove, { passive: false });
+
+    // 초기 화면 그리기 시작
+    createStars();
+    draw();
+
+</script>
+</body>
+</html>
